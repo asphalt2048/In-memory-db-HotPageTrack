@@ -129,7 +129,6 @@ bool StorageEngine::update_record(const std::string &key, uint64_t logical_id, c
         }
         // ==============================================================
         
-        
 
         /* case 1.1: New data fits in the existing slot. Update in-place. */
         if(scm.get_slot_size() == old_scm.get_slot_size()){
@@ -458,7 +457,7 @@ void StorageEngine::page_hot_rescue(Page* victim_page){
                     /* TRY to ask free space in SCM. Might fail. 
                      * If fail, let the record die(write to disk).
                      *
-                     * WARNING: allocation in this section must not sleep!
+                     * WARNING: allocation in this section must not block!
                      */
                     void* new_slot_addr = scm.alloc_notrigger();
                     

@@ -30,7 +30,7 @@ for mb in "${ARENA_SIZES[@]}"; do
                 echo "Running Test $CURRENT_TEST / $TOTAL_TESTS : Arena=${mb}MB, Scale=${scale}, Age=${age}, Backpressure us=${Backpressure_us}..."
                 
                 # Note: Calling the executable inside the /build folder!
-                ./build/db_bench --arena-mb $mb --hot-scale $scale --age-speed $age > ./test/temp_run.log
+                ./build/db_bench --arena-mb $mb --hot-scale $scale --age-speed $age --backpressure-us $Backpressure_us > ./test/temp_run.log
                 
                 # Extract basic metrics
                 THROUGHPUT=$(grep "Throughput:" ./test/temp_run.log | awk '{print $2}')

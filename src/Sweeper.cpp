@@ -8,7 +8,6 @@ EvictionSweeper::EvictionSweeper(Arena& a, std::function<void()> evict_func)
 {
     arena.is_sweeper_running.store(true);
     
-    // Spawn the thread, pointing it to our internal loop
     sweeper_thread = std::thread(&EvictionSweeper::evict_loop, this);
 }
 

@@ -1,5 +1,5 @@
 # Slab-like K-V Engine with Hot Record Rescue
-This is a kernel-bypass, slab-like key-value storage engine. I code this engine to complete my research on "hot spot rescue", which is the machaniam and policy that helps to keep the most accessed records in RAM when Data Size >> RAM Size. Such feature is essential for almost every In-Memory DB. 
+This is a slab-like key-value storage engine. I code this engine to complete my research on "hot spot rescue", which is the machaniam and policy that helps to keep the most accessed records in RAM when Data Size >> RAM Size. Such feature is essential for almost every In-Memory DB. 
 
 Basically the engine will have to manage the allocation, free and swap-in/out of free space without relying on the default options provided by OS. This doc will explain the architectural design of this project.
 

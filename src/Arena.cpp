@@ -1,4 +1,5 @@
 #include "Arena.h"
+#include <immintrin.h>
 
 namespace imdb{
 Arena::Arena(size_t size_in_bytes, size_t backpressure_sleep_us): 
@@ -42,6 +43,9 @@ Arena::~Arena(){ munmap(arena_base, arena_size); }
 void* Arena::alloc_a_page_nocheck(){
     size_t local_start = last_searched_idx.load(std::memory_order_relaxed);
 
+    int backoff = 1;
+    const int max_backoff = 32;
+
     for (size_t i = 0; i < bitmap_size; i++) {
         size_t idx = (local_start + i) % bitmap_size;
         
@@ -53,13 +57,23 @@ void* Arena::alloc_a_page_nocheck(){
             
             if (bitmap[idx].compare_exchange_weak(chunk, new_chunk, std::memory_order_acquire, std::memory_order_relaxed)){
                 
+                backoff = 1; // reset backoff on successful allocation
+
                 last_searched_idx.store(idx, std::memory_order_relaxed);
                 used_pages.fetch_add(1, std::memory_order_relaxed);
                 
                 uintptr_t offset = ((idx * 64) + first_free_bit) * PAGE_SIZE;
                 return reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(arena_base) + offset);
             }
+
+            // exponential backoff before retrying
+            for(int j = 0; j < backoff; j++){
+                _mm_pause();
+            }
+            backoff = std::min(backoff * 2, max_backoff);
         }
+        // reset backoff when moving to next chunk
+        backoff = 1;
     }
     return nullptr;
 }

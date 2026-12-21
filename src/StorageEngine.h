@@ -78,7 +78,6 @@ class StorageEngine{
          * 16, 32, 64, 128, 256
          */
         SizeClassManager SCMs[5];
-        EvictionSweeper sweeper;
 
         /* logical id generator, also serves as first_free_idx in translation table */
         uint64_t next_logical_id;
@@ -88,6 +87,8 @@ class StorageEngine{
         std::shared_mutex tt_locks[TT_SHARDS];
         /* lock that protects the internal free list in TT. Only used in entry allocation/free */
         std::shared_mutex tt_meta_rw_lock;
+
+        EvictionSweeper sweeper;
        
         /* tracks key -> translation_table index mappings */
         ShardedHashMap hashmap;

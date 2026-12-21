@@ -40,8 +40,8 @@ class SizeClassManager{
 
         std::shared_mutex rw_lock;
 
-        void push_to_partial_list(Page *page);
-        void remove_from_partial_list(Page *page);
+        void _push_to_partial_list(Page *page);
+        void _remove_from_partial_list(Page *page);
 
         /* ask a page from arena. Might sleep */
         Page* get_a_page();
@@ -79,26 +79,25 @@ class SizeClassManager{
 /* helper function. Used for hotness array */
 // increase hotness to make a slot have lower chance to be swapped out
 void promote_a_slot(void* slot_addr, uint8_t inc = 1);
-// decrease hotness to make a slot have higher chance to be swapped out
 void age_a_slot(void* slot_addr);
-// mark hotness as zero. 
 void mark_slot_cold(void* slot_addr);
+
 uint8_t get_slot_hotness(void* slot_addr);
 void set_slot_hotness(void* slot_addr, uint8_t exact_val);
+
 // return the total hotness count
 uint16_t get_page_hot_count(Page* page);
-// also do '-1' on hotness
+// return the total hotness count and also do -1 on hotness
 uint16_t age_and_get_page_hot_count(Page* page, uint8_t age_speed);
-// clear hotness
 void clear_page_hot_bits(Page* page);
 
 /* helper function. Input: addr of a slot. Output: struct page the slot belonging to */
 Page* get_struct_page(void* slot_addr);
 
 /* helper function. Used for is_allocated bit map */
-/* set the is_allocated bit */
 void set_allocated_bit(Page* page, uint16_t slot_idx);
-/* clear is_allcated bit */
 void clear_allocated_bit(Page* page, uint16_t slot_idx);
 bool get_allocated_bit(Page* page, uint16_t slot_idx);
+
+
 }// namespace imdb

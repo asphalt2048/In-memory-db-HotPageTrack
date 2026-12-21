@@ -1,7 +1,7 @@
 #include "SizeClass.h"
 
 namespace imdb{
-void SizeClassManager::push_to_partial_list(Page *page){
+void SizeClassManager::_push_to_partial_list(Page *page){
     assert( !(page->header.next != nullptr || 
         page->header.prev != nullptr || partial_list_head == page) &&
         "FATAL: Tried to push linked page!");
@@ -16,7 +16,7 @@ void SizeClassManager::push_to_partial_list(Page *page){
     partial_list_head = page;
 }
 
-void SizeClassManager::remove_from_partial_list(Page *page){
+void SizeClassManager::_remove_from_partial_list(Page *page){
     assert( !(page->header.next == nullptr && 
         page->header.prev == nullptr && partial_list_head != page) && 
         "FATAL: Tried to remove unlinked page!");
@@ -77,7 +77,7 @@ Page* SizeClassManager::init_page(void* raw_page_base){
         page->hotness[i].store(0ULL, std::memory_order_relaxed);
     }
     /* setup is_allocated array */
-    for(int i=0; i < IS_ALLOCATED_ARR_LENGHT; i++){
+    for(int i=0; i < IS_ALLOCATED_ARR_LENGTH; i++){
         page->is_allocated[i].store(0ULL, std::memory_order_relaxed);
     }
 
@@ -87,7 +87,7 @@ Page* SizeClassManager::init_page(void* raw_page_base){
 uint16_t SizeClassManager::get_free_slot(Page* page){
     uint16_t free_slot_idx = SLOT_END;
 
-    for (int i = 0; i < IS_ALLOCATED_ARR_LENGHT; i++) {
+    for (int i = 0; i < IS_ALLOCATED_ARR_LENGTH; i++) {
         uint64_t chunk = page->is_allocated[i].load(std::memory_order_acquire);
         
         // If chunk is not entirely full (i.e not 0xFFFFFFFFFFFFFFFF)
@@ -124,7 +124,7 @@ void* SizeClassManager::alloc(){
         set_allocated_bit(page, slot_idx);
 
         if(page->header.used.load() == page->header.max_slots) {
-            remove_from_partial_list(page);
+            _remove_from_partial_list(page);
         }
         
         return static_cast<void*>(page->get_slot_addr(slot_idx));
@@ -140,7 +140,7 @@ void* SizeClassManager::alloc(){
     set_allocated_bit(new_page, slot_idx);
 
     if (new_page->header.used < new_page->header.max_slots) {
-        push_to_partial_list(new_page);
+        _push_to_partial_list(new_page);
     }
     arena.add_to_lru(new_page);
 
@@ -160,7 +160,7 @@ void* SizeClassManager::alloc_notrigger(){
     set_allocated_bit(page, slot_idx);
 
     if(page->header.used == page->header.max_slots){
-        remove_from_partial_list(page);
+        _remove_from_partial_list(page);
     }
 
     return static_cast<void*>(page->get_slot_addr(slot_idx));
@@ -191,11 +191,11 @@ void SizeClassManager::free(void* slot_addr){
     }
 
     if(old_used == page->header.max_slots){
-        push_to_partial_list(page);
+        _push_to_partial_list(page);
     }
 
     if(old_used == 1){
-        remove_from_partial_list(page);
+        _remove_from_partial_list(page);
         return_a_page(page);
     }
 
@@ -213,7 +213,7 @@ bool SizeClassManager::quarantine_page(Page* page){
     }
 
     if(page->header.used.load(std::memory_order_relaxed) < page->header.max_slots){
-        remove_from_partial_list(page);
+        _remove_from_partial_list(page);
     }
     page->header.is_quarantined.store(true, std::memory_order_release);
     return true;
@@ -226,7 +226,7 @@ Status SizeClassManager::unquarantine_page(Page* page){
     
     // Page not fully cleared. But is a partial page
     if(current_used > 0 && current_used < page->header.max_slots){
-        push_to_partial_list(page);
+        _push_to_partial_list(page);
         arena.lift_in_lru(reinterpret_cast<void*>(page));
         page->header.is_quarantined.store(false, std::memory_order_release);
         return PARTIAL_PAGE_EVICTED;
