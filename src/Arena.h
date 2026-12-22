@@ -20,7 +20,6 @@
 // record header is 8 bytes, so SC begins with 16 bytes. A page have at most 256 records. Each have 2 hotness bits.
 #define IS_HOT_ARR_LENGTH 8
 #define IS_ALLOCATED_ARR_LENGTH 4
-#define IS_COMMITTED_ARR_LENGTH 4
 
 /* The manager of arena.
  * V1.0: uses bitmap to track free pages
@@ -54,7 +53,8 @@ struct Page{
     /* array that tracks records usage. use two bits to measures a record's hotness. */
     std::atomic<uint64_t> hotness[IS_HOT_ARR_LENGTH];
     std::atomic<uint64_t> is_allocated[IS_ALLOCATED_ARR_LENGTH];
-    std::atomic<uint64_t> is_committed[IS_COMMITTED_ARR_LENGTH];
+
+    std::atomic<uint64_t> is_committed[IS_ALLOCATED_ARR_LENGTH];
 
     /* ------------------Helper functions--------------------- */
     /* return the idx of slot. Perform zero check on the slot addr passed in */

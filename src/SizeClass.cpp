@@ -78,6 +78,7 @@ Page* SizeClassManager::init_page(void* raw_page_base){
     }
     /* setup is_allocated array */
     for(int i=0; i < IS_ALLOCATED_ARR_LENGTH; i++){
+        page->is_committed[i].store(0ULL, std::memory_order_relaxed);
         page->is_allocated[i].store(0ULL, std::memory_order_relaxed);
     }
 
@@ -398,23 +399,35 @@ Page* get_struct_page(void* slot_addr){
 }
 
 /* Mark a slot as permanently reserved. Called immediately during SCM alloc() */
+void SizeClassManager::commit(void* slot_addr){
+    Page* page = get_struct_page(slot_addr);
+    uint16_t idx = page->get_slot_idx_nocheck(slot_addr);
+    page->is_committed[idx / 64].fetch_or(1ULL << (idx % 64), std::memory_order_release);
+}
+
+bool SizeClassManager::is_committed(const Page* page, uint16_t slot_idx){
+    return (page->is_committed[slot_idx / 64].load(std::memory_order_acquire)
+            & (1ULL << (slot_idx % 64))) != 0;
+}
+
 void set_allocated_bit(Page* page, uint16_t slot_idx){
     size_t arr_idx = slot_idx / 64;
     size_t bit_idx = slot_idx % 64;
     
-    // Use release semantics so the bit is set BEFORE the thread starts writing data
+    // Reservation only. The record becomes visible at commit().
     page->is_allocated[arr_idx].fetch_or(1ULL << bit_idx, std::memory_order_acquire);
 }
 
-/* Clear the reservation. Called during SCM free() */
+/* Both worker free and sweeper eviction must unpublish before releasing the slot. */
 void clear_allocated_bit(Page* page, uint16_t slot_idx){
     size_t arr_idx = slot_idx / 64;
     size_t bit_idx = slot_idx % 64;
     
+    page->is_committed[arr_idx].fetch_and(~(1ULL << bit_idx), std::memory_order_release);
     page->is_allocated[arr_idx].fetch_and(~(1ULL << bit_idx), std::memory_order_release);
 }
 
-/* Check if a slot is currently held by an active thread. Called by Sweeper */
+/* Reservations include slots that are still being initialized. */
 bool get_allocated_bit(Page* page, uint16_t slot_idx){
     size_t arr_idx = slot_idx / 64;
     size_t bit_idx = slot_idx % 64;

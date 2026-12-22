@@ -66,6 +66,9 @@ class SizeClassManager{
          * will ask arena for new page if needed, might sleep. Not supposed to fail
          */
         void* alloc();
+        // Publish after initializing the record and its TT entry under the shard lock.
+        void commit(void* slot_addr);
+        static bool is_committed(const Page* page, uint16_t slot_idx);
         /* free a slot, if page become free, return it to the arena*/
         void free(void* raw_addr);
         /* allocate a slot if SCM have free space, never ask new page. Might fail */
@@ -98,6 +101,5 @@ Page* get_struct_page(void* slot_addr);
 void set_allocated_bit(Page* page, uint16_t slot_idx);
 void clear_allocated_bit(Page* page, uint16_t slot_idx);
 bool get_allocated_bit(Page* page, uint16_t slot_idx);
-
 
 }// namespace imdb

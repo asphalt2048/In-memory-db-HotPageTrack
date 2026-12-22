@@ -356,6 +356,7 @@ int main(int argc, char* argv[]) {
               << "AgeSpeed: " << (unsigned int)db_config.age_record_speed << " | "
               << "Backpressure: " << db_config.backpressure_sleep_us << "us\n";
     std::cout << "   Latency Mode: " << (FULL_LATENCY_TRACKING ? "100% Tracking (~3GB RAM)" : "Sampled") << "\n";
+    std::cout << "   Hot Rescue: " << (db_config.enable_hot_rescue ? "Enabled" : "Disabled") << "\n";
     std::cout << "========================================================\n";
 
     StorageEngine db(db_config);

@@ -12,8 +12,8 @@ StorageEngine::StorageEngine(const DBConfig &cfg):
     arena(cfg.arena_size, config.backpressure_sleep_us),
     disk_manager(config.db_file_path),
     SCMs{{16, arena}, {32, arena}, {64, arena}, {128, arena}, {256, arena}},
-    sweeper(arena, [this](){this->evict_cold_page();}),
-    next_logical_id(0)
+    next_logical_id(0),
+    sweeper(arena, [this](){this->evict_cold_page();})
 {
     translation_table.resize(TABLE_SIZE);
     for(int i = 0; i<TABLE_SIZE-1; i++){ translation_table[i].next_free_idx = i + 1; }
@@ -22,7 +22,7 @@ StorageEngine::StorageEngine(const DBConfig &cfg):
 
 /*---------------------------------Translationn table related----------------------------------*/
 
-uint64_t StorageEngine::add_to_table(RecordLoc& new_loc){
+uint64_t StorageEngine::reserve_logical_id(){
     std::unique_lock<std::shared_mutex> write_lock(tt_meta_rw_lock);
 
     if(next_logical_id == TABLE_END){
@@ -32,7 +32,7 @@ uint64_t StorageEngine::add_to_table(RecordLoc& new_loc){
 
     uint64_t logical_id = next_logical_id;
     next_logical_id = translation_table[next_logical_id].next_free_idx;
-    translation_table[logical_id] = new_loc;
+    // Leave the free-list member active until insert initializes the entry under its shard lock.
 
     return logical_id;
 }
@@ -41,10 +41,6 @@ void StorageEngine::remove_from_table(uint64_t logical_id){
     std::unique_lock<std::shared_mutex> write_lock(tt_meta_rw_lock);
 
     translation_table[logical_id].next_free_idx = next_logical_id;
-
-    // don't remove this line, unless the partial in-use slot problem
-    // (noted in page_hot_rescue), is solved perfectly.
-    translation_table[logical_id].in_use.is_in_ram = false;
 
     next_logical_id = logical_id;
 }
@@ -134,7 +130,9 @@ bool StorageEngine::update_record(const std::string &key, uint64_t logical_id, c
         if(scm.get_slot_size() == old_scm.get_slot_size()){
             scm.free(pre_alloc_slot);
 
-            fill_slot_nocheck(old_slot_addr, logical_id, record, record_size);
+            // The sweeper reads the immutable ID before taking the shard lock.
+            auto* header = reinterpret_cast<RecordHeader*>(old_slot_addr);
+            std::memcpy(header->get_payload(), record, record_size);
             promote_a_slot(old_slot_addr);
             loc.in_use.size = record_size;
             return true;
@@ -151,6 +149,7 @@ bool StorageEngine::update_record(const std::string &key, uint64_t logical_id, c
 
             loc.in_use.ram_addr = pre_alloc_slot;
             loc.in_use.size = record_size;
+            scm.commit(pre_alloc_slot);
             return true;
         }
     }
@@ -169,6 +168,7 @@ bool StorageEngine::update_record(const std::string &key, uint64_t logical_id, c
         loc.in_use.is_in_ram = true;
         loc.in_use.ram_addr = pre_alloc_slot;
         loc.in_use.size = record_size;
+        scm.commit(pre_alloc_slot);
         return true;
     }
 }
@@ -178,10 +178,8 @@ bool StorageEngine::insert_record(const std::string& key, const char* record, ui
     SizeClassManager &scm = SCMs[get_scm_index(record_size + sizeof(RecordHeader))];
     void* new_slot_addr = scm.alloc();
 
-    RecordLoc new_loc;
-
     promote_a_slot(new_slot_addr);
-    uint64_t new_logical_id = add_to_table(new_loc);
+    uint64_t new_logical_id = reserve_logical_id();
     fill_slot_nocheck(new_slot_addr, new_logical_id, record, record_size);
     
     // WARNING: only update TT after hashmap.insert is successful
@@ -200,10 +198,11 @@ bool StorageEngine::insert_record(const std::string& key, const char* record, ui
         return false;
     }
 
-    /* must only update TT at the end. As this action will make record visible to sweeper */
+    // Publish only after the mapping is complete.
     translation_table[new_logical_id].in_use.is_in_ram = true;
     translation_table[new_logical_id].in_use.size = record_size;
     translation_table[new_logical_id].in_use.ram_addr = new_slot_addr;
+    scm.commit(new_slot_addr);
 
     // for benchmark =============================================
     if(config.enable_monitor){
@@ -337,6 +336,7 @@ bool StorageEngine::get(const std::string& key, char* buf, uint64_t& out_record_
 
     loc.in_use.is_in_ram = true;
     loc.in_use.ram_addr = pre_alloc_slot;
+    scm.commit(pre_alloc_slot);
 
     // for benchmark ===============================================
     if(config.enable_monitor){
@@ -406,21 +406,11 @@ void StorageEngine::page_hot_rescue(Page* victim_page){
     uint16_t max_slots = victim_page->header.max_slots;
 
     for (uint16_t i = 0; i < max_slots; i++) {
-        /* Partial In-Use Slot problem: 
-         * An insert might have allocated a slot, but have not written logical id. Same is the pre
-         * allocated slot in get/update. I call this a "partial in-use slot". 
-         * For slot with is_allocated bit = 1, must double check to know whether it's
-         * partial in-use or not
-         */
-
-        char* slot_addr = victim_page->get_slot_addr(i);
-        uint16_t slot_idx = victim_page->get_slot_idx_nocheck(slot_addr);
-
-        /* skip the slot if it's definitely free. 
-         * WARNING: slot passed this check is not guaranteed to be in-use throught out the loop
-         */
-        if(!get_allocated_bit(victim_page, slot_idx)){ continue; }
-
+        // Quarantine prevents reuse even if a worker frees this slot during the scan.
+        // Acquire the publication before reading the immutable logical ID.
+        uint16_t slot_idx = i;
+        if(!scm.is_committed(victim_page, slot_idx)){ continue; }
+        char* slot_addr = victim_page->get_slot_addr(slot_idx);
         RecordHeader* header = reinterpret_cast<RecordHeader*>(slot_addr);
         uint64_t logical_id = header->logical_id;
 
@@ -442,11 +432,10 @@ void StorageEngine::page_hot_rescue(Page* victim_page){
                 }
             } 
 
+            // A delete or relocation may have completed while we waited. The TT
+            // entry could already belong to the free list, so check before reading it.
+            if(!scm.is_committed(victim_page, slot_idx)){ continue; }
             RecordLoc& loc = translation_table[logical_id];
-            
-            /* A unprincipled solution to the "partial in-use slot" mentioned above. partial in-use 
-             * slot will have a garbage logical id. Which can't pass the following check
-             */
             if (loc.in_use.is_in_ram && loc.in_use.ram_addr == slot_addr){
                 // It's a fully in-use slot!
 
@@ -465,6 +454,7 @@ void StorageEngine::page_hot_rescue(Page* victim_page){
                         std::memcpy(new_slot_addr, slot_addr, total_size);
                         loc.in_use.ram_addr = new_slot_addr;
                         set_slot_hotness(new_slot_addr, hotness);
+                        scm.commit(new_slot_addr);
 
                         clear_allocated_bit(victim_page, slot_idx);
                         mark_slot_cold(slot_addr);
@@ -495,11 +485,7 @@ void StorageEngine::page_hot_rescue(Page* victim_page){
                 }
                 // ===========================================================
 
-            }else{
-                continue; // slot is partial in-use, let it go.
             }
-        }else{
-            continue; // logical id is out of bound, meaning it's a partial in-use slot. Let it go.
         }
     }
 }

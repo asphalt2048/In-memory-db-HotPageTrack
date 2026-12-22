@@ -115,7 +115,7 @@ class StorageEngine{
 
         /* -------- translation table operations -------- */
 
-        uint64_t add_to_table(RecordLoc& new_loc); // on success, return the inserted data's logical id
+        uint64_t reserve_logical_id();
         void remove_from_table(uint64_t logical_id);
         /* grow the table by factor config.table_grow_speed */
         void grow_table();
