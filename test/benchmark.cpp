@@ -14,23 +14,40 @@
 #include "StorageEngine.h" 
 
 using namespace imdb;
-// ============================================================================
-// 1. HIGH RESOLUTION TIMER
-// ============================================================================
+// HIGH RESOLUTION TIMER
+using BenchmarkClock = std::chrono::steady_clock;
+using Wall = std::chrono::system_clock;
+struct Gap {
+    BenchmarkClock::time_point start{};
+    BenchmarkClock::duration longest{};
+    void observe(BenchmarkClock::time_point a, BenchmarkClock::time_point b){
+        if(b - a > longest){
+            start = a;
+            longest = b - a;
+        }
+    }
+    void report(BenchmarkClock::time_point origin) const {
+        using Ms = std::chrono::duration<double, std::milli>;
+        std::cout << Ms(longest).count() << " ms";
+        if(longest != BenchmarkClock::duration::zero())
+            std::cout << " at " << Ms(start - origin).count() << " ms";
+    }
+};
+
 struct Timer {
-    std::chrono::time_point<std::chrono::high_resolution_clock> start_time;
+    std::chrono::time_point<std::chrono::steady_clock> start_time;
     
     void start() {
-        start_time = std::chrono::high_resolution_clock::now();
+        start_time = std::chrono::steady_clock::now();
     }
     
     double elapsed_ns() { 
-        auto end_time = std::chrono::high_resolution_clock::now();
+        auto end_time = std::chrono::steady_clock::now();
         return std::chrono::duration_cast<std::chrono::nanoseconds>(end_time - start_time).count();
     }
 
     double elapsed_us() { 
-        auto end_time = std::chrono::high_resolution_clock::now();
+        auto end_time = std::chrono::steady_clock::now();
         return std::chrono::duration_cast<std::chrono::microseconds>(end_time - start_time).count();
     }
     
@@ -110,6 +127,9 @@ std::atomic<bool> keep_running{true};
 
 // Force 64-byte alignment to prevent False Sharing
 struct alignas(64) ThreadMetrics {
+    Gap op, outside;
+    uint64_t slow_key = 0;
+    bool slow_read = false;
     uint64_t total_ops = 0;
     uint64_t successful_reads = 0;
     uint64_t successful_updates = 0;
@@ -220,6 +240,7 @@ void benchmark_worker(int thread_id, StorageEngine* db, BenchConfig config, Thre
     char read_buffer[256]; 
 
     Timer op_timer;
+    BenchmarkClock::time_point previous_end{};
 
     while (global_bench_state.load(std::memory_order_relaxed) != BenchState::DONE) {
         uint64_t key_id = zipf.next();
@@ -256,7 +277,17 @@ void benchmark_worker(int thread_id, StorageEngine* db, BenchConfig config, Thre
             metrics->total_ops++;
             
             if (sample_latency) {
-                double latency = op_timer.elapsed_ns() / 1000.0;
+                const auto end = BenchmarkClock::now();
+                const auto begin = op_timer.start_time;
+                if (FULL_LATENCY_TRACKING && previous_end != BenchmarkClock::time_point{})
+                    metrics->outside.observe(previous_end, begin);
+                previous_end = end;
+                if(end - begin > metrics->op.longest){
+                    metrics->op.observe(begin, end);
+                    metrics->slow_key = key_id;
+                    metrics->slow_read = is_read;
+                }
+                double latency = std::chrono::duration<double, std::micro>(end - begin).count();
                 
                 // Adjust total latency sum based on sampling rate
                 if (FULL_LATENCY_TRACKING) {
@@ -282,15 +313,23 @@ std::atomic<uint64_t> telemetry_samples{0};
 std::atomic<uint64_t> critical_samples{0};
 double total_maf_sum = 0.0;
 
+// Single telemetry writer. Main reads these only after join.
+Gap heartbeat;
 void telemetry_worker(StorageEngine* db){
+    auto prev = BenchmarkClock::now();
     while (global_bench_state.load(std::memory_order_relaxed) != BenchState::DONE) {
         if (global_bench_state.load(std::memory_order_relaxed) == BenchState::MEASURE) {
+            auto now = BenchmarkClock::now();
+            heartbeat.observe(prev, now);
             telemetry_samples.fetch_add(1, std::memory_order_relaxed);
             if (db->is_arena_critical()) {
                 critical_samples.fetch_add(1, std::memory_order_relaxed);
             }
             
-            total_maf_sum += db->get_MAF(); 
+            total_maf_sum += db->get_MAF();
+            prev = now;
+        } else {
+            prev = BenchmarkClock::now();
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
@@ -375,6 +414,7 @@ int main(int argc, char* argv[]) {
     std::this_thread::sleep_for(std::chrono::seconds(config.warmup_seconds));
 
     std::cout << "[Phase 3] WARMUP COMPLETE. Starting measurement for " << config.measure_seconds << " seconds!\n";
+    const auto origin = BenchmarkClock::now();
     global_bench_state.store(BenchState::MEASURE, std::memory_order_relaxed);
 
     std::this_thread::sleep_for(std::chrono::seconds(config.measure_seconds));
@@ -386,6 +426,20 @@ int main(int argc, char* argv[]) {
         t.join();
     }
     telemetry_thread.join();
+    std::cout << std::fixed << std::setprecision(3)
+              << "\nLongest intervals relative to measurement start\nTelemetry gap ";
+    heartbeat.report(origin);
+    for(int i=0; i<config.num_threads; ++i){
+        const auto& m = metrics[i];
+        std::cout << "Worker " << i << (m.slow_read ? " GET " : " PUT ") << m.slow_key << " ";
+        m.op.report(origin);
+        if(FULL_LATENCY_TRACKING){
+            std::cout << " | outside timer ";
+            m.outside.report(origin);
+        }
+        std::cout << "\n";
+    }
+    std::cout << std::defaultfloat << std::setprecision(6);
 
     uint64_t total_ops = 0, total_reads = 0, total_updates = 0, total_corruptions = 0;
     double total_latency_sum = 0;

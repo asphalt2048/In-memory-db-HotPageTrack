@@ -12,3 +12,5 @@ repomix-output.xml
 
 
 src/imdb_server
+
+patch/
