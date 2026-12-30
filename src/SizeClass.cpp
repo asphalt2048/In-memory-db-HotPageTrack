@@ -44,18 +44,20 @@ Page* SizeClassManager::get_a_page(){
         exit(-1);
     }
 
-    Page* page = init_page(raw_addr);
+    Page* page = _init_page(raw_addr);
 
     return page;
 }
 
 void SizeClassManager::return_a_page(Page* page){
+    // Both return paths hold this SCM's lock until after ownership is withdrawn.
     arena.remove_from_lru(page);
+    page->header.owner_size.store(0, std::memory_order_release);
     arena.free_a_page(reinterpret_cast<void *>(page));
 }
 
 /* init a page with the correct format, setup interal free slots list */
-Page* SizeClassManager::init_page(void* raw_page_base){
+Page* SizeClassManager::_init_page(void* raw_page_base){
     Page* page = reinterpret_cast<Page*>(raw_page_base);
     page->header.used.store(0, std::memory_order_relaxed);
     page->header.is_quarantined.store(false, std::memory_order_relaxed);
@@ -82,6 +84,8 @@ Page* SizeClassManager::init_page(void* raw_page_base){
         page->is_allocated[i].store(0ULL, std::memory_order_relaxed);
     }
 
+    // Publish the initialized layout. The first reservation still requires rw_lock.
+    page->header.owner_size.store(slot_size, std::memory_order_release);
     return page;
 }
 
@@ -206,10 +210,13 @@ void SizeClassManager::free(void* slot_addr){
 bool SizeClassManager::quarantine_page(Page* page){
     std::unique_lock<std::shared_mutex> write_lock(rw_lock);
 
-    if(page->header.used.load(std::memory_order_relaxed) == 0){
+    // The LRU candidate may have been recycled. Validate ownership under
+    // the SCM lock before reading any non-atomic layout or list fields.
+    if(page->header.owner_size.load(std::memory_order_acquire) != slot_size){
         return false;
     }
-    if(page->header.slot_size != slot_size){
+    // init_page() can publish before alloc() takes this lock for the first slot.
+    if(page->header.used.load(std::memory_order_relaxed) == 0){
         return false;
     }
 
@@ -242,8 +249,7 @@ Status SizeClassManager::unquarantine_page(Page* page){
     if(current_used == 0){
         
         page->header.is_quarantined.store(false, std::memory_order_release);
-        arena.remove_from_lru(reinterpret_cast<void*>(page));
-        arena.free_a_page(reinterpret_cast<void*>(page));
+        return_a_page(page);
         return FULL_PAGE_EVICTED;
     }
     return ERROR;

@@ -498,14 +498,12 @@ void StorageEngine::evict_cold_page() {
             check_page_count.fetch_add(1, std::memory_order_relaxed);
         }
 
-        /* TODO: There was a TOCTOU bug, that the victim page become empty and returned to arena before 
-         * sweeper is able to evict it. 
-         * The page might has been allocated to another SCM before we are able to quarantine it.
-         * The current fix is doing a double check inside scm.quarantine_page(), which is not elegant
-         * SUGGESTION: add a generation count in pageheader, that is increased each time page get allocated
-         */
+        // The tail pointer does not pin the page. Only read the atomic owner
+        // until quarantine revalidates it under the selected SCM's lock.
+        const uint16_t owner_size = victim_page->header.owner_size.load(std::memory_order_acquire);
+        if(owner_size == 0){ continue; }
 
-        SizeClassManager &scm = SCMs[get_scm_index(victim_page->header.slot_size)];
+        SizeClassManager &scm = SCMs[get_scm_index(owner_size)];
         // isolate the page so that no insert will use this page. And no free can change
         // the page's lru pointers and partial list pointers.
         bool success = scm.quarantine_page(victim_page);

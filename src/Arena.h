@@ -48,6 +48,9 @@ struct Page{
 
         /* The size that header takes. Calculated dynamically at init_page() */
         uint16_t header_reserved;
+
+        // Zero while unpublished. Each nonzero size identifies one SCM per arena.
+        std::atomic<uint16_t> owner_size{0};
     }header;
 
     /* array that tracks records usage. use two bits to measures a record's hotness. */

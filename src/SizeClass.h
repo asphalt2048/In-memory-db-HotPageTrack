@@ -54,7 +54,7 @@ class SizeClassManager{
         uint16_t get_free_slot(Page* page);
 
         /* Helper function. init a page with the correct format, setup interal free slots list */
-        Page* init_page(void* raw_page_base);
+        Page* _init_page(void* raw_page_base);
 
     public:
         SizeClassManager(uint16_t slot_size, Arena& arena): slot_size(slot_size), arena(arena) {partial_list_head = nullptr;}
