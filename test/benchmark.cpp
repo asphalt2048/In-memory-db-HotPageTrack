@@ -16,7 +16,7 @@
 using namespace imdb;
 // HIGH RESOLUTION TIMER
 using BenchmarkClock = std::chrono::steady_clock;
-using Wall = std::chrono::system_clock;
+// using Wall = std::chrono::system_clock;
 struct Gap {
     BenchmarkClock::time_point start{};
     BenchmarkClock::duration longest{};
@@ -55,6 +55,8 @@ struct Timer {
         return elapsed_us() / 1000.0;
     }
 };
+
+
 
 // ============================================================================
 // 2. FAST ZIPFIAN GENERATOR
@@ -385,6 +387,8 @@ int main(int argc, char* argv[]) {
             return 0;
         }
     }
+
+    static_assert(BenchmarkClock::is_steady, "BenchmarkClock must be a steady clock");
 
     VECTOR_CAPACITY = FULL_LATENCY_TRACKING ? 50000000 : 200000;
 
